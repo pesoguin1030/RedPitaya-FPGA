@@ -805,7 +805,47 @@ red_pitaya_daisy  #(
   `else
   sys_bus_stub sys_bus_stub_6 (sys[6]);
   `endif
-  sys_bus_stub sys_bus_stub_7 (sys[7]);
+  //////////////////////////////////////////////////////////////////////////////
+  // BCM: beam current monitor on sys[7]
+  //////////////////////////////////////////////////////////////////////////////
+  logic signed [15:0] bcm_adc;
+  assign bcm_adc = 16'($signed(adc_dat[0]));
+
+  logic               bcm_src_valid;
+  logic signed [31:0] bcm_src_data;
+
+  bcm_src_rp #(.R(500), .IN_W(16)) u_bcm_src (
+    .clk      (adc_clk),
+    .rstn     (adc_rstn),
+    .in_valid (1'b1),
+    .adc_data (bcm_adc),
+    .out_valid(bcm_src_valid),
+    .out_data (bcm_src_data)
+  );
+
+  bcm_top #(
+    .DW (32),
+    .AW (12),
+    .R1 (10),
+    .R2 (25),
+    .R3 (1000)
+  ) u_bcm (
+    .clk       (adc_clk),
+    .rstn      (adc_rstn),
+    .src_valid (bcm_src_valid),
+    .src_data  (bcm_src_data),
+    .bus_wen   (sys[7].wen),
+    .bus_ren   (sys[7].ren),
+    .bus_addr  (sys[7].addr),
+    .bus_wdata (sys[7].wdata),
+    .bus_rdata (sys[7].rdata),
+    .bus_ack   (sys[7].ack),
+    .bus_err   (sys[7].err),
+    .irq_trig  (),
+    .dbg_v25k  (),
+    .dbg_d25k  ()
+  );
+  
 
 `else
 IOBUF i_iobuf (.O(trig_ext), .IO(exp_p_io[0]), .I(1'b0), .T(1'b1) );
