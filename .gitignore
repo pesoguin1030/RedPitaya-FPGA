@@ -8,3 +8,13 @@ prj/fsbl/test/ref.c
 prj/fsbl/test/test_patch
 prj/fsbl/test/test_env
 __pycache__/
+
+# Vivado / Vitis
+vivado*.jou
+vivado*.log
+vivado*.str
+*.Xil/
+prj/*/sdk/
+
+# personal development
+opencode.json
