@@ -1,23 +1,25 @@
 ////////////////////////////////////////////////////////////////////////////////
-// Module: bcm_trigger - injection / beam-loss trigger detector
+// Module: bcm_trigger - trigger source selector and injection detector
 //
-// Mirrors step (2) of Fig.12 in the paper:
-//   * 2-deep shift register  ->  dI = I(n) - I(n-2)
-//   * |dI| compared against a programmable threshold
-//   * after a trigger a programmable lock-out (the paper uses 30 ms)
+// Three trigger sources, all accepted ONLY in state ARMED and only while the
+// ring buffer is not busy (capturing / frozen), so trig_ts always belongs to
+// the snapshot that is really stored:
 //
-// The detector runs on the 1 kHz stream (4 uA rms), so the threshold is
-// comfortably above the noise floor; a 0.6 mA injection step is ~150 sigma.
+//   threshold : |I(n) - I(n-2)| > cfg_thresh on the 1 kHz stream
+//               (Fig.12 step (2) of the paper), enabled by cfg_src[0]
+//   external  : one clock pulse from bcm_ext (EVR trigger), cfg_src[1]
+//   software  : cfg_soft pulse from the CTRL register (always enabled)
 //
-// Outputs a single cycle pulse plus the time stamp of the trigger event.
-// The pre/post capture window is handled by bcm_ring, not here.
+// Threshold units: ADC counts * 2**FRAC of bcm_src_rp (default 256 / count).
 //
-// Timing: the datapath is split into 3 register stages (125 MHz closure):
+// After a trigger the state machine locks out for cfg_dead 1 kHz ticks
+// (31 ms for the default of 30), then returns to ARMED by itself.
+//
+// Timing: the threshold datapath is split into 3 register stages
 //   stage 0 : shift register, subtraction          -> diff_q   (v1)
 //   stage 1 : absolute value + threshold compare   -> exceed_q (v2)
 //   stage 2 : state machine / trigger / time stamp
-// The trigger therefore appears 2 clocks later than the unpipelined version
-// (16 ns, irrelevant for a 1 kHz stream).
+// The external and software triggers bypass stage 0/1 (no 1 kHz latency).
 ////////////////////////////////////////////////////////////////////////////////
 
 module bcm_trigger #(
@@ -29,6 +31,7 @@ module bcm_trigger #(
   // configuration
   input  logic                  cfg_en,      // level: detector enabled
   input  logic                  cfg_arm,     // pulse: arm / re-arm
+  input  logic [1:0]            cfg_src,     // [0] threshold, [1] external
   input  logic signed [DW-1:0]  cfg_thresh,  // |dI| threshold (magnitude)
   input  logic [15:0]           cfg_dead,    // lock-out in 1 kHz ticks
 
@@ -37,8 +40,12 @@ module bcm_trigger #(
   input  logic signed [DW-1:0]  in_data,
   input  logic [63:0]           ts,
 
-  // software trigger
-  input  logic                  soft_trig,
+  // other trigger sources
+  input  logic                  soft_trig,   // pulse
+  input  logic                  ext_trig,    // pulse, already synchronized
+
+  // ring buffer busy (capturing or frozen): ignore triggers
+  input  logic                  busy,
 
   // outputs
   output logic                  trig,        // 1 cycle pulse
@@ -84,7 +91,7 @@ module bcm_trigger #(
   //---------------------------------------------------------- stage 1
   // absolute value + compare
   logic [DW:0] adiff;
-  always @* begin
+  always_comb begin
     if (diff_q < 0) adiff = -diff_q;
     else            adiff =  diff_q;
   end
@@ -100,7 +107,13 @@ module bcm_trigger #(
   end
 
   //---------------------------------------------------------- stage 2
-  // state machine
+  // trigger conditions (all require ARMED and a free ring buffer)
+  wire ok       = (state == S_ARMED) && !busy;
+  wire fire_thr = ok && v2 && cfg_src[0] && (prime == 2'd2) && exceed_q;
+  wire fire_ext = ok && ext_trig && cfg_src[1];
+  wire fire_sw  = ok && soft_trig;
+  wire fire     = fire_thr | fire_ext | fire_sw;
+
   always_ff @(posedge clk) begin
     if (!rstn) begin
       state    <= S_IDLE;
@@ -122,14 +135,7 @@ module bcm_trigger #(
         if (v2) begin
           case (state)
             S_ARMED: begin
-              if (prime < 2'd2) begin
-                prime <= prime + 1'b1;
-              end else if (soft_trig || exceed_q) begin
-                trig     <= 1'b1;
-                trig_ts  <= ts;
-                state    <= S_LOCK;
-                dead_cnt <= cfg_dead;
-              end
+              if (prime < 2'd2) prime <= prime + 1'b1;
             end
             S_LOCK: begin
               if (dead_cnt == 0) state <= S_ARMED;
@@ -137,7 +143,11 @@ module bcm_trigger #(
             end
             default: state <= S_IDLE;
           endcase
-        end else if (soft_trig) begin
+        end
+
+        // a trigger wins over the bookkeeping above (it needs state ARMED,
+        // so it can never collide with the S_LOCK branch)
+        if (fire) begin
           trig     <= 1'b1;
           trig_ts  <= ts;
           state    <= S_LOCK;

@@ -8,7 +8,9 @@
 // the 1 Hz stream (display / archive).
 //
 // Using a chain of box averages instead of one giant average keeps every
-// accumulator small and gives a two-stage (CIC^2-like) anti-alias response.
+// accumulator small and gives intermediate rates. NOTE: cascaded
+// NON-overlapping block averages are equivalent to ONE big boxcar average
+// (1 kHz output = 250-sample boxcar, ~13 dB first side lobe), not a CIC^2.
 ////////////////////////////////////////////////////////////////////////////////
 
 module bcm_decim_chain #(

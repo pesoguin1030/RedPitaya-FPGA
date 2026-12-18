@@ -4,16 +4,19 @@
 // Writes every 250 kHz sample into a power-of-two buffer. On a trigger the
 // window [trig_idx - pre, trig_idx + post] is protected: writing continues
 // until the post-trigger part is complete, then the buffer freezes and
-// `done` is raised. The pre-trigger history is implicitly available because
-// the buffer is circular - this is the advantage over the paper's
-// "cache raw data after the anomaly" approach.
+// `done` is raised. A frozen buffer ignores further triggers until `clear`,
+// so software can read it out safely.
+//
+// pre / post are clamped in hardware so that pre + post + 1 <= 2**AW:
+//   post <= 2**AW - 1, then pre <= 2**AW - 1 - post.
+// start_idx / end_idx always show the EFFECTIVE window.
 //
 // Memory is inferred as block RAM (simple dual port, one clock):
 //   - write has no reset/clear in its condition (required for BRAM inference)
 //   - read is synchronous: rd_data is valid ONE clock after rd_addr changes
 //
-// For a real 20 s window at 250 kHz (20 MB) replace the memory with an AXI4
-// master writing into a reserved DDR region; the control logic stays the same.
+// Sample index k lives at address k[AW-1:0]; read start_idx[AW-1:0] first,
+// then end_idx - start_idx + 1 consecutive addresses (wraps at 2**AW).
 ////////////////////////////////////////////////////////////////////////////////
 
 module bcm_ring #(
@@ -49,6 +52,8 @@ module bcm_ring #(
   output logic signed [DW-1:0]  rd_data
 );
 
+  localparam logic [IW-1:0] MAXW = IW'((1 << AW) - 1);
+
   (* ram_style = "block" *) logic signed [DW-1:0] mem [0:(1<<AW)-1];
 
   logic [IW-1:0] start_q;
@@ -56,6 +61,31 @@ module bcm_ring #(
   logic          cap_q;
   logic          frz_q;
   logic          done_q;
+
+  // Effective window length (clamped). pre/post are static configuration, so
+  // the clamp is computed in a few register stages (timing: a single-cycle
+  // clamp + compare + subtract ended in the sync-reset pin of start_q and
+  // failed at 125 MHz). The values are valid 3 clocks after a cfg write.
+  logic [IW-1:0] post_cq, pre_maxq, pre_cq;
+  always_ff @(posedge clk) begin
+    post_cq  <= (cfg_post > MAXW) ? MAXW : cfg_post;
+    pre_maxq <= MAXW - post_cq;
+    pre_cq   <= (cfg_pre > pre_maxq) ? pre_maxq : cfg_pre;
+  end
+
+  // start / end index of the window, registered one clock after the trigger
+  // (trig_idx is stable from the moment trig is high)
+  logic          trig_d;
+  logic [IW-1:0] start_calc, end_calc;
+  wire  [IW:0]   start_sub = {1'b0, trig_idx} - {1'b0, pre_cq};
+  always_ff @(posedge clk) begin
+    trig_d     <= trig;
+    start_calc <= start_sub[IW] ? {IW{1'b0}} : start_sub[IW-1:0];
+    end_calc   <= trig_idx + post_cq;
+  end
+
+  // wr_idx has reached or passed end_q (modulo 2**IW)
+  wire [IW-1:0] past_end = wr_idx - end_q;
 
   //---------------------------------------------------------- memory (BRAM)
   always_ff @(posedge clk) begin
@@ -79,16 +109,15 @@ module bcm_ring #(
       start_q <= '0;
       end_q   <= '0;
     end else begin
-      if (trig && !cap_q) begin
+      // trig_d: start_calc / end_calc were computed from trig_idx last clock
+      if (trig_d && !cap_q && !frz_q) begin
         cap_q   <= 1'b1;
-        frz_q   <= 1'b0;
-        done_q  <= 1'b0;
-        start_q <= (trig_idx > cfg_pre) ? (trig_idx - cfg_pre) : {IW{1'b0}};
-        end_q   <= trig_idx + cfg_post;
+        start_q <= start_calc;
+        end_q   <= end_calc;
       end
 
       if (wr_valid && !frz_q) begin
-        if (cap_q && (wr_idx == end_q)) begin
+        if (cap_q && !past_end[IW-1]) begin
           cap_q  <= 1'b0;
           frz_q  <= 1'b1;
           done_q <= 1'b1;

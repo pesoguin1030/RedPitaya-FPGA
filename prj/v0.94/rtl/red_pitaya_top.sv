@@ -807,6 +807,14 @@ red_pitaya_daisy  #(
   `endif
   //////////////////////////////////////////////////////////////////////////////
   // BCM: beam current monitor on sys[7]
+  // Replaces:   sys_bus_stub sys_bus_stub_7 (sys[7]);
+  //
+  // ext trigger : `trig_ext` is the signal that red_pitaya_top already derives
+  //               from exp_p_io[0] (DIO0_P on the E1 connector) through
+  //               IOBUF i_iobuf(.O(trig_ext), .IO(exp_p_io[0]) ...).
+  //               CHECK in your file that trig_ext is also defined in the
+  //               branch you build; otherwise use another exp_p_io pin.
+  //               3.3 V ONLY - use a level shifter / divider for 5 V EVR TTL.
   //////////////////////////////////////////////////////////////////////////////
   logic signed [15:0] bcm_adc;
   assign bcm_adc = 16'($signed(adc_dat[0]));
@@ -814,7 +822,8 @@ red_pitaya_daisy  #(
   logic               bcm_src_valid;
   logic signed [31:0] bcm_src_data;
 
-  bcm_src_rp #(.R(500), .IN_W(16)) u_bcm_src (
+  // 500 x 125 MHz -> 250 kHz, 8 fractional bits (1 ADC count = 256)
+  bcm_src_rp #(.R(500), .IN_W(16), .FRAC(8)) u_bcm_src (
     .clk      (adc_clk),
     .rstn     (adc_rstn),
     .in_valid (1'b1),
@@ -834,6 +843,7 @@ red_pitaya_daisy  #(
     .rstn      (adc_rstn),
     .src_valid (bcm_src_valid),
     .src_data  (bcm_src_data),
+    .ext_in    (trig_ext),
     .bus_wen   (sys[7].wen),
     .bus_ren   (sys[7].ren),
     .bus_addr  (sys[7].addr),
@@ -845,7 +855,7 @@ red_pitaya_daisy  #(
     .dbg_v25k  (),
     .dbg_d25k  ()
   );
-  
+
 
 `else
 IOBUF i_iobuf (.O(trig_ext), .IO(exp_p_io[0]), .I(1'b0), .T(1'b1) );
